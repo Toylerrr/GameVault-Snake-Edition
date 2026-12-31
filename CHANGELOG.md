@@ -6,6 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### GameVault API 17.2.0
+
+- **Multi-version games**: downloads use
+  `/api/game/{game_id}/versions/{version_id}` instead of the deprecated
+  `/api/games/{game_id}/download`. When a game has several versions, a
+  dropdown on the Game tab picks one. It is locked once the game is
+  installed. Servers older than API 17 keep working.
+- The game type comes from the server first, then the filename tag.
+- User roles are accepted as strings or numbers.
+- Game Settings can edit the new umu-launcher defaults.
+- `docs-json.json` updated from 16.3.0 to 17.2.0.
+- Dependencies and GitHub Actions updated to their newest versions
+  (`loguru` stays at 0.6.0 because `notify-py` caps it).
+- Added `tests/api_test.py`.
+- Fixed: libraries over 100 games were cut off in the sidebar.
+- Fixed: the Play / Install button could stay disabled after an install
+  or after viewing an unsupported game.
+- Fixed: a screenshot host answering 401 was sent the user's token.
+- Fixed: an error when a game was opened before the news had loaded.
+
 ### Added
 
 - **Per-game Settings dialog** (`bin/GUI/game_settings.py`) — full

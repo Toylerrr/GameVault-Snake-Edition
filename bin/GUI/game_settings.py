@@ -31,6 +31,7 @@ except Exception:
 
 from bin.util import (
     fetch_game_info,
+    get_selected_version,
     update_game_user_metadata,
 )
 
@@ -107,6 +108,9 @@ FIELDS = [
     ("launch_parameters",    "Default Launch Parameters",     "entry",       str),
     ("installer_executable", "Default Installer Executable",  "entry",       str),
     ("installer_parameters", "Default Installer Parameters",  "entry",       str),
+    ("umu_game_id",          "Default umu Game ID",           "entry",       str),
+    ("umu_store",            "Default umu Store",             "entry",       str),
+    ("umu_proton_path",      "Default umu Proton Path",       "entry",       str),
 ]
 
 
@@ -401,7 +405,7 @@ class GameSettings(customtkinter.CTkToplevel):
         if release:
             # ISO 8601: take the first 4 chars as the year
             year = str(release)[:4]
-        version = umd.get("version") or info.get("version") or "N/A"
+        version = (get_selected_version(self.gid, info) or {}).get("version") or "N/A"
         # Installed version lives in the local install dir, not on the
         # server. We don't have a portable way to read it here; show
         # "N/A" and let the game page surface the real value.
