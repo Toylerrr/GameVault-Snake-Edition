@@ -351,7 +351,8 @@ def refresh_jwt_token_with_refresh():
             headers={'Authorization': f'Bearer {JWT_REFRESH}'},
             timeout=30,
         )
-        if response.status_code == 200:
+        # Servers answer 201 here, although the spec says 200.
+        if response.status_code in (200, 201):
             data = response.json()
             JWT_TOKEN = data.get('access_token', JWT_TOKEN)
             JWT_REFRESH = data.get('refresh_token', JWT_REFRESH)

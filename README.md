@@ -10,7 +10,9 @@ If you like GameVault, consider donating to support the developers. They work ha
 
 
 
-![image](https://github.com/user-attachments/assets/44baa69b-66f9-4a1e-8343-065c86a99261)
+![A game page with its cover, screenshots, rating and description](docs/images/game.png)
+
+![The Downloads tab with a finished, a running and a queued download](docs/images/downloads.png)
 
 
 ## Overview

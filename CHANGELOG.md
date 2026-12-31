@@ -19,11 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `docs-json.json` updated from 16.3.0 to 17.2.0.
 - Dependencies and GitHub Actions updated to their newest versions
   (`loguru` stays at 0.6.0 because `notify-py` caps it).
-- Added `tests/api_test.py`.
+- Added `tests/api_test.py`, and new README screenshots.
+- Fixed: token refresh always failed (the server answers 201, not 200), so
+  the launcher logged in with the password again each time.
 - Fixed: libraries over 100 games were cut off in the sidebar.
 - Fixed: the Play / Install button could stay disabled after an install
   or after viewing an unsupported game.
 - Fixed: a screenshot host answering 401 was sent the user's token.
+- Fixed: the main area could go blank after two quick tab switches.
 - Fixed: an error when a game was opened before the news had loaded.
 
 ### Added

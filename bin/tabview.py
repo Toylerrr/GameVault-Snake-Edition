@@ -170,6 +170,14 @@ class MyTabView(customtkinter.CTkTabview):
 
         # END DOWNLOADS TAB
 
+    def _grid_forget_all_tabs(self, exclude_name=None):
+        """Keep the current tab visible. customtkinter calls this 100 ms
+        after a tab switch with the tab from that switch; after two quick
+        switches the stale call would hide the tab now on screen."""
+        if exclude_name is not None:
+            exclude_name = self._current_name
+        super()._grid_forget_all_tabs(exclude_name=exclude_name)
+
     def _clear_screenshot_tiles(self):
         """Destroy all current tiles and drop CTkImage references."""
         for label, _ctk in self._screenshot_tiles:

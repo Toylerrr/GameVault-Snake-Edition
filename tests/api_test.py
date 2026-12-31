@@ -98,6 +98,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send({}, 401)
         if path == "/api/auth/basic/login" and auth.startswith("Basic "):
             return self._send({"access_token": "good", "refresh_token": "r"})
+        if path == "/api/auth/refresh" and auth == "Bearer r":
+            return self._send({"access_token": "good", "refresh_token": "r"}, 201)
         if auth != "Bearer good":
             return self._send({"message": "Unauthorized"}, 401)
         if path == "/api/games":
@@ -232,6 +234,11 @@ class ApiTest(unittest.TestCase):
         names = {util.version_filename(9, v, versions) for v in versions}
         self.assertEqual(len(names), 2)
         self.assertEqual(len(set(util.version_labels(versions))), 2)
+
+    def test_expired_token_is_refreshed_without_a_new_login(self):
+        util.JWT_TOKEN = "expired"
+        self.assertEqual(len(util.list_users()), 2)
+        self.assertNotIn("/api/auth/basic/login", [e[1] for e in Handler.log])
 
     def test_role_as_string(self):
         for fn in (util.get_current_user_role, util.get_current_user_id):
