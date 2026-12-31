@@ -4,6 +4,7 @@ from datetime import datetime
 
 from bin.util import (
     list_users, update_user_role, reindex_games, get_current_user_id,
+    parse_role,
 )
 
 # Reuse the CTkMessagebox-with-fallback pattern from game_settings.py.
@@ -383,12 +384,12 @@ class AdminSettings(customtkinter.CTkToplevel):
         for i, u in enumerate(users_sorted):
             uid = u.get("id")
             username = u.get("username") or f"User {uid}"
-            role_int = u.get("role")
+            role_int = parse_role(u.get("role"))
             if role_int is None:
                 role_name = "USER"
             else:
                 role_name = ROLE_NAMES.get(
-                    int(role_int), f"Unknown({role_int})",
+                    role_int, f"Unknown({role_int})",
                 )
             row = _UserRow(
                 self.users_frame,

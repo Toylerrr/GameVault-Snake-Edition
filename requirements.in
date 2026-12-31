@@ -9,7 +9,7 @@
 #
 # To upgrade after editing this file:
 #
-#     uv pip compile requirements.in -o requirements.txt
+#     uv pip compile --upgrade --universal --python-version 3.12 requirements.in -o requirements.txt
 #
 # Why we list fewer packages than the old hand-written requirements.txt:
 #

@@ -219,11 +219,7 @@ class App(customtkinter.CTk):
             self.tab_view.rating.configure(text="Rating: Unknown")
 
         # Version
-        version = metadata.get("version")
-        if version is not None:
-            self.tab_view.version.configure(text=f"Version: {version}")
-        else:
-            self.tab_view.version.configure(text="Version: Unknown")
+        self._render_versions(gid, game_info)
 
         # Box art. Force-read the image up front so a broken/empty file
         # surfaces as a clear error instead of leaving a stale placeholder on
@@ -253,6 +249,11 @@ class App(customtkinter.CTk):
         # for the state machine.
         state = self._game_install_state(gid)
         ist = state["install_state"]
+        # The button may still be disabled from the previous game (or
+        # from an install that just finished).
+        self.tab_view.activity_button.configure(
+            state="disabled" if gid in self._installing_gids else "normal"
+        )
         if ist == "installed":
             # W_P / L_P → launch the .exe / .sh. W_S / L_S → either
             # launch whatever the installer deployed, or open
@@ -324,6 +325,35 @@ class App(customtkinter.CTk):
         self._kickoff_screenshot_load(gid, game_info)
 
         self.tab_view.set("Game")
+
+    def _render_versions(self, gid, game_info):
+        """Show the selected version, plus a dropdown when the server
+        has several. The dropdown is locked once a game is installed:
+        extracting another version over it would mix their files."""
+        versions = get_game_versions(game_info)
+        selected = get_selected_version(gid, game_info) or {}
+        self.tab_view.version.configure(
+            text=f"Version: {selected.get('version') or 'Unknown'}"
+        )
+        selector = self.tab_view.version_selector
+        if len(versions) < 2:
+            selector.grid_remove()
+            return
+
+        labels = version_labels(versions)
+        ids = [v["id"] for v in versions]
+
+        def on_pick(label):
+            select_version(gid, ids[labels.index(label)])
+            self.sidebar_callback(gid)
+
+        busy = gid in self._installing_gids or is_game_installed(gid)
+        selector.configure(
+            values=labels, command=on_pick,
+            state="disabled" if busy else "normal",
+        )
+        selector.set(labels[ids.index(selected["id"])])
+        selector.grid()
 
     def _screenshot_urls_for(self, game_info):
         """Pull `url_screenshots` out of `game_info` in the same order
@@ -790,12 +820,21 @@ class App(customtkinter.CTk):
         "not supported" error).
         """
         from bin.util import (
-            detect_game_type, install_kind_for, get_download_info_for_gid,
+            install_kind_for, get_download_info_for_gid, version_game_type,
         )
 
         download_url, download_path, filename = get_download_info_for_gid(gid)
-        game_type = detect_game_type(filename) if filename else None
+        version = get_selected_version(gid, fetch_game_info(gid)) or {}
+        game_type = version_game_type(version)
         kind = install_kind_for(game_type) if game_type else "extract"
+
+        # A game has one row. If a finished row is for another version,
+        # replace it (its archive stays on disk). A row still in flight
+        # is left alone and just brought into view.
+        existing = self.tab_view.downloads.get(gid)
+        if (existing and existing["download_url"] != download_url
+                and existing["status"] in ("complete", "error", "stopped")):
+            self._drop_download_row(gid)
 
         if not download_url:
             # No URL — surface the failure as a row in the list so the
@@ -820,6 +859,7 @@ class App(customtkinter.CTk):
             filename=filename or "",
             game_type=game_type,
             kind=kind,
+            version_id=version.get("id"),
         )
         self.tab_view.set("Downloads")
 
@@ -911,6 +951,11 @@ class App(customtkinter.CTk):
             return
         self._installing_gids.add(gid)
 
+        # Install the version this row downloaded, whatever is picked on
+        # the Game tab by now.
+        if info.get("version_id") is not None:
+            select_version(gid, info["version_id"])
+
         # Flip the row to 'extracting' so the bar appears and the
         # action buttons hide. Done on the UI thread (we're already
         # on it) before the worker starts.
@@ -937,28 +982,27 @@ class App(customtkinter.CTk):
 
             # On the UI thread: surface the outcome and clean up.
             def finalize():
-                try:
-                    if not result["ok"]:
-                        self.tab_view.set_status(
-                            gid, "error",
-                            error=f"Extract failed: {result.get('error', 'unknown')}",
-                        )
-                        return
-                    if kind == "extract":
-                        # Drop the row (install is done) and
-                        # refresh the Game tab so the activity
-                        # button flips to Play.
-                        self._on_extract_done(gid)
-                        return
-                    # kind == "setup" — leave the row visible
-                    # in 'complete' state so the user can see
-                    # the install is in progress; it'll be
-                    # cleared when they hit Clear on the row.
-                    self._on_setup_extract_done(
-                        gid, game_type, result.get("entry_point"),
+                # First, so the re-render below enables the button.
+                self._installing_gids.discard(gid)
+                if not result["ok"]:
+                    self.tab_view.set_status(
+                        gid, "error",
+                        error=f"Extract failed: {result.get('error', 'unknown')}",
                     )
-                finally:
-                    self._installing_gids.discard(gid)
+                    return
+                if kind == "extract":
+                    # Drop the row (install is done) and
+                    # refresh the Game tab so the activity
+                    # button flips to Play.
+                    self._on_extract_done(gid)
+                    return
+                # kind == "setup" — leave the row visible
+                # in 'complete' state so the user can see
+                # the install is in progress; it'll be
+                # cleared when they hit Clear on the row.
+                self._on_setup_extract_done(
+                    gid, game_type, result.get("entry_point"),
+                )
 
             self.after(0, finalize)
 
@@ -997,6 +1041,10 @@ class App(customtkinter.CTk):
         ask DownloadManager to delete the partial file (so a future
         retry starts from byte 0)."""
         self.download_manager.clear_partial(gid)
+        self._drop_download_row(gid)
+
+    def _drop_download_row(self, gid):
+        """Remove a row from the list without touching files on disk."""
         info = self.tab_view.downloads.get(gid)
         if info:
             try:
@@ -1011,14 +1059,10 @@ class App(customtkinter.CTk):
         shim around the new type-aware install pipeline — callers
         that don't know about kinds still get the old behaviour
         (extract the archive, treat the install as done)."""
-        from bin.util import unpack_game, detect_game_type, install_kind_for, fetch_game_info
+        from bin.util import unpack_game, install_kind_for, version_game_type
 
-        info = fetch_game_info(gid) or {}
-        file_path = info.get("file_path", "") or ""
-        import urllib.parse
-        decoded = urllib.parse.unquote(file_path) if file_path else f"Game {gid}.zip"
-        filename = decoded.split("/")[-1]
-        game_type = detect_game_type(filename)
+        version = get_selected_version(gid, fetch_game_info(gid)) or {}
+        game_type = version_game_type(version)
         kind = install_kind_for(game_type) if game_type else "extract"
 
         result = unpack_game(gid, kind=kind, game_type=game_type)
@@ -1051,17 +1095,14 @@ class App(customtkinter.CTk):
         from-downloads path to decide which action to expose.
         """
         from bin.util import (
-            detect_game_type, install_kind_for, fetch_game_info,
-            is_game_downloaded, is_game_installed,
+            install_kind_for, version_game_type, version_filename,
+            is_game_downloaded,
         )
 
-        info = fetch_game_info(gid) or {}
-        file_path = info.get("file_path", "") or ""
-        # Build the on-disk filename so we can detect the type from it.
-        import urllib.parse
-        decoded = urllib.parse.unquote(file_path) if file_path else f"Game_{gid}.zip"
-        filename = decoded.split("/")[-1]
-        game_type = detect_game_type(filename)
+        info = fetch_game_info(gid)
+        version = get_selected_version(gid, info) or {}
+        filename = version_filename(gid, version, get_game_versions(info))
+        game_type = version_game_type(version)
         kind = install_kind_for(game_type) if game_type else "extract"
 
         if kind == "unsupported":
@@ -1147,37 +1188,36 @@ class App(customtkinter.CTk):
                 result = {"ok": False, "kind": kind, "error": str(e)}
 
             def finalize():
-                try:
-                    if not result["ok"]:
-                        # Drop the synthetic row (or flip the
-                        # existing one to error). The user can
-                        # retry by re-downloading.
-                        err = f"Extract failed: {result.get('error', 'unknown')}"
-                        existing = self.tab_view.downloads.get(gid)
-                        if existing is not None:
-                            self.tab_view.set_status(
-                                gid, "error", error=err,
-                            )
-                        else:
-                            logging.error(
-                                f"Install for game {gid} failed and no row: {err}"
-                            )
-                        # Re-render the Game tab so the activity
-                        # button goes back to "Install" — the
-                        # user can retry after re-downloading.
-                        self.sidebar_callback(gid)
-                        return
-                    if kind == "extract":
-                        # Drop the row and flip the Game tab.
-                        self._on_extract_done(gid)
-                        return
-                    # kind == "setup" — leave the row, open the
-                    # setup Toplevel.
-                    self._on_setup_extract_done(
-                        gid, game_type, result.get("entry_point"),
-                    )
-                finally:
-                    self._installing_gids.discard(gid)
+                # First, so the re-render below enables the button.
+                self._installing_gids.discard(gid)
+                if not result["ok"]:
+                    # Drop the synthetic row (or flip the
+                    # existing one to error). The user can
+                    # retry by re-downloading.
+                    err = f"Extract failed: {result.get('error', 'unknown')}"
+                    existing = self.tab_view.downloads.get(gid)
+                    if existing is not None:
+                        self.tab_view.set_status(
+                            gid, "error", error=err,
+                        )
+                    else:
+                        logging.error(
+                            f"Install for game {gid} failed and no row: {err}"
+                        )
+                    # Re-render the Game tab so the activity
+                    # button goes back to "Install" — the
+                    # user can retry after re-downloading.
+                    self.sidebar_callback(gid)
+                    return
+                if kind == "extract":
+                    # Drop the row and flip the Game tab.
+                    self._on_extract_done(gid)
+                    return
+                # kind == "setup" — leave the row, open the
+                # setup Toplevel.
+                self._on_setup_extract_done(
+                    gid, game_type, result.get("entry_point"),
+                )
 
             self.after(0, finalize)
 

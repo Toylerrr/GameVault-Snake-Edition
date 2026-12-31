@@ -89,6 +89,14 @@ class MyTabView(customtkinter.CTkTabview):
         self.version = customtkinter.CTkLabel(self.game_window_frame, justify="right", text="")
         self.version.grid(row=4, column=0, sticky="w")
 
+        # Shown by `App._render_versions` only when the game has more
+        # than one version on the server.
+        self.version_selector = customtkinter.CTkOptionMenu(
+            self.game_window_frame, width=190, dynamic_resizing=False,
+        )
+        self.version_selector.grid(row=5, column=0, sticky="w", pady=5)
+        self.version_selector.grid_remove()
+
         # END GAME TAB
 
         # START DOWNLOADS TAB
@@ -162,6 +170,14 @@ class MyTabView(customtkinter.CTkTabview):
 
         # END DOWNLOADS TAB
 
+    def _grid_forget_all_tabs(self, exclude_name=None):
+        """Keep the current tab visible. customtkinter calls this 100 ms
+        after a tab switch with the tab from that switch; after two quick
+        switches the stale call would hide the tab now on screen."""
+        if exclude_name is not None:
+            exclude_name = self._current_name
+        super()._grid_forget_all_tabs(exclude_name=exclude_name)
+
     def _clear_screenshot_tiles(self):
         """Destroy all current tiles and drop CTkImage references."""
         for label, _ctk in self._screenshot_tiles:
@@ -228,6 +244,10 @@ class MyTabView(customtkinter.CTkTabview):
         """Render `news_text` in the inline news textbox. Replaces any
         prior content. The widget is shown when called; if `news_text`
         is empty the textbox stays hidden (treated as "no news")."""
+        # Picking a game destroys the placeholder, possibly before the
+        # news has arrived.
+        if not self.news_widget.winfo_exists():
+            return
         self.news_widget.configure(state="normal")
         self.news_widget.delete("0.0", "end")
         if news_text:
@@ -248,7 +268,8 @@ class MyTabView(customtkinter.CTkTabview):
         self.news_widget.grid()
 
     def add_download(self, gid, title, download_path, download_url, headers,
-                     filename, game_type=None, kind="extract"):
+                     filename, game_type=None, kind="extract",
+                     version_id=None):
         """Add a row to the download list in the 'queued' state. The
         first row added to an empty queue is promoted to 'downloading'
         immediately by `_promote_next_queued`; the rest wait their turn.
@@ -317,6 +338,8 @@ class MyTabView(customtkinter.CTkTabview):
             # don't have to re-detect them.
             "game_type": game_type,
             "kind": kind,
+            # Server-side version this row downloads (None = old API).
+            "version_id": version_id,
             # widget refs
             "title_label": title_label,
             "bar": bar,

@@ -33,10 +33,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -91,7 +91,7 @@ jobs:
         run: pyinstaller --onefile --name "GameVault-Snake-Edition" --add-data "bin;bin" --add-data "bin/img;bin/img" --hidden-import "PIL._tkinter_finder" --collect-data tkfeather --collect-data CTkMessagebox --collect-data customtkinter --collect-submodules keyring main.py
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GameVault-Snake-Edition-windows
           path: dist/GameVault-Snake-Edition.exe
@@ -106,10 +106,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -184,7 +184,7 @@ jobs:
         run: chmod +x dist/GameVault-Snake-Edition
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GameVault-Snake-Edition-linux
           path: dist/GameVault-Snake-Edition
@@ -210,7 +210,7 @@ jobs:
 
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
 
@@ -219,7 +219,7 @@ jobs:
         # for uploading release artifacts. It uses the tag name
         # as the release title and auto-generates release notes
         # from the commits since the previous tag.
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             artifacts/GameVault-Snake-Edition-windows/GameVault-Snake-Edition.exe

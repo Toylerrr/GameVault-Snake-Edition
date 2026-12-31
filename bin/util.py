@@ -351,7 +351,8 @@ def refresh_jwt_token_with_refresh():
             headers={'Authorization': f'Bearer {JWT_REFRESH}'},
             timeout=30,
         )
-        if response.status_code == 200:
+        # Servers answer 201 here, although the spec says 200.
+        if response.status_code in (200, 201):
             data = response.json()
             JWT_TOKEN = data.get('access_token', JWT_TOKEN)
             JWT_REFRESH = data.get('refresh_token', JWT_REFRESH)
@@ -508,6 +509,19 @@ def update_game_user_metadata(gid, user_metadata):
         return {}
 
 
+def parse_role(role):
+    """Normalise a user's `role` to an int, or None if unrecognised.
+
+    Since API 17 the spec types `role` as a string (with the values
+    0-3), where it used to be a number. Accept both, so comparisons
+    like `role >= 2` can't raise a TypeError.
+    """
+    try:
+        return int(role)
+    except (TypeError, ValueError):
+        return None
+
+
 def get_current_user_role():
     """Return the logged-in user's role number (0=USER, 1=EDITOR,
     2=ADMIN per the GameVault role enum) or None on failure.
@@ -531,7 +545,7 @@ def get_current_user_role():
         response = request('GET', f"{base}/api/users/me", timeout=10)
         if response.status_code != 200:
             return None
-        role = response.json().get("role")
+        role = parse_role(response.json().get("role"))
         get_current_user_role._cache = role
         return role
     except Exception as e:
@@ -811,14 +825,16 @@ def fetch_game_titles():
 
     # If online, fetch new titles
     if online_status:
-        params = {'sortBy': 'title:ASC', 'limit': 100}
+        # No `limit`: the server then returns the whole library. A
+        # fixed limit silently hid every game past it.
+        params = {'sortBy': 'title:ASC'}
         try:
             response = request('GET', f"{base_url}/api/games", params=params, timeout=30)
             if response.status_code == 200:
                 try:
                     data = response.json()
-                    # GameVault returns a plain array of GamevaultGame.
-                    # Defensive: some proxies wrap responses as {data: [...]}.
+                    # GameVault returns {data: [...], meta, links}.
+                    # Tolerate a plain array as well.
                     if isinstance(data, dict):
                         games = data.get('data', [])
                     else:
@@ -896,6 +912,163 @@ def install_kind_for(game_type):
     if game_type in ("W_S", "L_S"):
         return "setup"
     return "unsupported"
+
+
+# ------------------------------------------------------------------
+# Game versions (API 17+)
+# ------------------------------------------------------------------
+# A game can have several files on the server, listed in its
+# `versions[]`. The matching top-level fields (`file_path`, `type`,
+# `size`, `version`...) are deprecated mirrors of the default version.
+# Everything that needs a file, a type or a download URL should go
+# through `get_selected_version()`.
+
+# API `type` -> the filename tag the install pipeline works with.
+_API_TYPE_TAGS = {
+    "WINDOWS_PORTABLE": "W_P",
+    "WINDOWS_SETUP": "W_S",
+    "WINDOWS_SOFTWARE": "W_SW",
+    "LINUX_PORTABLE": "L_P",
+    "LINUX_SOFTWARE": "L_SW",
+}
+
+# gid -> version id the user picked in this session.
+_selected_versions = {}
+
+# File in the install dir that records which version is installed.
+_VERSION_MARKER = "gamevault-version"
+
+
+def _basename_of(file_path):
+    """Return the file name from a server-side path."""
+    import urllib.parse
+    decoded = urllib.parse.unquote(file_path or "")
+    return decoded.replace("\\", "/").split("/")[-1]
+
+
+def get_game_versions(game_info):
+    """Return the game's versions as a list of dicts, default first.
+
+    Servers older than API 17 have no `versions[]`; for those the
+    top-level fields are returned as one version whose `id` is None.
+    """
+    if not game_info:
+        return []
+    versions = [
+        v for v in game_info.get("versions") or []
+        if isinstance(v, dict) and v.get("id") is not None
+        and not v.get("deleted_at")
+    ]
+    if not versions:
+        return [{
+            "id": None,
+            "file_path": game_info.get("file_path") or "",
+            "version": game_info.get("version"),
+            "type": game_info.get("type"),
+            "size": game_info.get("size"),
+            "early_access": game_info.get("early_access"),
+        }]
+    # The default is the one the server mirrors in `file_path`. The
+    # rest follow, most recently indexed first.
+    versions.sort(key=lambda v: v.get("indexed_at") or "", reverse=True)
+    default_path = game_info.get("file_path")
+    if default_path:
+        versions.sort(key=lambda v: v.get("file_path") != default_path)
+    return versions
+
+
+def version_filename(gid, version, versions):
+    """Return the local file name for `version`. Versions that share a
+    file name (same name in different server folders) get their id
+    prepended so they can't overwrite each other."""
+    name = _basename_of(version.get("file_path"))
+    if not name:
+        return f"game_{gid}.zip"
+    same = [v for v in versions if _basename_of(v.get("file_path")) == name]
+    if len(same) > 1:
+        return f"[v{version['id']}]{name}"
+    return name
+
+
+def version_game_type(version):
+    """Return the type tag ('W_P', 'W_S', ...) of a version, or None.
+    Uses the type the server detected, then the tag in the filename."""
+    return (_API_TYPE_TAGS.get(version.get("type"))
+            or detect_game_type(_basename_of(version.get("file_path"))))
+
+
+def version_labels(versions):
+    """Return one unique display label per version, in order."""
+    labels = []
+    for v in versions:
+        label = v.get("version") or _basename_of(v.get("file_path")) or "Unknown"
+        tag = version_game_type(v)
+        if tag:
+            label += f" ({tag})"
+        if v.get("early_access"):
+            label += " (EA)"
+        labels.append(label)
+    return [
+        f"{label} #{v['id']}" if labels.count(label) > 1 else label
+        for label, v in zip(labels, versions)
+    ]
+
+
+def _find_install_dir(gid):
+    """Return the existing install dir for `gid`, or None. The title in
+    the dir name isn't needed: the `(gid)` prefix is unique."""
+    install_location = config['SETTINGS'].get('install_location')
+    if not install_location:
+        return None
+    installs = os.path.join(install_location, "Installations")
+    try:
+        for name in os.listdir(installs):
+            path = os.path.join(installs, name)
+            if name.startswith(f"({gid})") and os.path.isdir(path):
+                return path
+    except OSError:
+        pass
+    return None
+
+
+def get_installed_version_id(gid):
+    """Return the version id recorded when `gid` was installed, or None
+    (not installed, or installed before versions were recorded)."""
+    install_dir = _find_install_dir(gid)
+    if not install_dir:
+        return None
+    try:
+        return int(Path(install_dir, _VERSION_MARKER).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def select_version(gid, version_id):
+    """Remember which version of `gid` to download and install."""
+    _selected_versions[gid] = version_id
+
+
+def get_selected_version(gid, game_info):
+    """Return the version of `gid` to act on, or None without game info.
+
+    In order: the installed version, the user's pick, a version whose
+    archive is already in Downloads, the server's default.
+    """
+    versions = get_game_versions(game_info)
+    if not versions:
+        return None
+    by_id = {v["id"]: v for v in versions}
+    for version_id in (get_installed_version_id(gid),
+                       _selected_versions.get(gid)):
+        if version_id is not None and version_id in by_id:
+            return by_id[version_id]
+    install_location = config['SETTINGS'].get('install_location')
+    if install_location:
+        for v in versions:
+            name = f"({gid}){version_filename(gid, v, versions)}"
+            if os.path.exists(os.path.join(install_location, "Downloads", name)):
+                return v
+    return versions[0]
 
 
 # Patterns for files that look like a setup entry point. Mirrors the
@@ -1639,23 +1812,17 @@ def _get_download_path(gid, path_only=False):
     install_location = config['SETTINGS'].get('install_location')
     if path_only:
         game_name = None
-        file_path_field = ''
+        # No title/filename available; pick a deterministic stub.
+        filename = f"game_{gid}.zip"
     else:
         game_info = fetch_game_info(gid)
         if not game_info:
             return None, None
         game_name = game_info.get('title', f'Game_{gid}')
-        # Extract filename from file_path (e.g., /files/Driftwood (W_P).rar -> Driftwood (W_P).rar)
-        file_path_field = game_info.get('file_path', '')
-
-    if file_path_field:
-        import urllib.parse
-        decoded = urllib.parse.unquote(file_path_field)
-        filename = decoded.split('/')[-1]
-    else:
-        # No title/filename available; pick a deterministic stub.
-        # The real filename is filled in once fetch_game_info is called.
-        filename = f"game_{gid}.zip"
+        filename = version_filename(
+            gid, get_selected_version(gid, game_info),
+            get_game_versions(game_info),
+        )
 
     if game_name is None:
         # Without the title we can't build a stable install_path. Use a stable
@@ -1675,26 +1842,11 @@ def _get_download_path(gid, path_only=False):
 
 
 def is_game_downloaded(gid):
-    """Check if a game is downloaded (cheap path check, no network).
-
-    The download path is `<install_location>/Downloads/(<gid>)<filename with type tag>`.
-    We don't know the title or filename without a network call, so we
-    glob for `(gid)*` — the gid prefix in parens is unique per game.
-    """
-    install_location = config['SETTINGS'].get('install_location')
-    if not install_location:
+    """Check if the selected version of a game is downloaded."""
+    if not config['SETTINGS'].get('install_location'):
         return False
-    downloads = os.path.join(install_location, "Downloads")
-    if not os.path.isdir(downloads):
-        return False
-    prefix = f"({gid})"
-    try:
-        for name in os.listdir(downloads):
-            if name.startswith(prefix):
-                return True
-    except OSError:
-        return False
-    return False
+    download_path, _ = _get_download_path(gid)
+    return bool(download_path) and os.path.exists(download_path)
 
 
 def is_game_installed(gid, game_type=None):
@@ -1788,6 +1940,7 @@ def unpack_game(gid, kind="extract", game_type=None,
                 "error": f"Software titles ({game_type}) are not yet supported"}
 
     download_path, install_path = _get_download_path(gid)
+    version = get_selected_version(gid, fetch_game_info(gid)) or {}
 
     if not download_path:
         return {"ok": False, "kind": kind, "install_path": None,
@@ -1862,6 +2015,11 @@ def unpack_game(gid, kind="extract", game_type=None,
         # get_exe_selection() to know the install path is real.
         gamevault_exec = Path(install_path) / "gamevault-exec"
         gamevault_exec.touch()
+
+        # Record the version, so the launcher keeps showing the one
+        # that is installed when the server has several.
+        if version.get("id") is not None:
+            Path(install_path, _VERSION_MARKER).write_text(str(version["id"]))
 
         # Find the entry point based on kind. For 'extract' this is
         # the game's .exe / .sh; for 'setup' this is the installer
@@ -2024,7 +2182,11 @@ def get_box_art(gid):
         logging.debug(f"get_box_art: requesting {media_url}")
 
         try:
-            response = request('GET', media_url, headers={'accept': 'image/*'}, timeout=15)
+            response = request(
+                'GET', media_url,
+                headers={**get_auth_headers('jwt'), 'accept': 'image/*'},
+                timeout=15,
+            )
             logging.debug(f"get_box_art: response status = {response.status_code}, content length = {len(response.content)}")
         except requests.exceptions.RequestException as e:
             logging.warning(f"Request error fetching cover art: {e}")
@@ -2189,13 +2351,12 @@ def get_screenshots(gid):
                 except OSError as e:
                     logging.warning(f"Failed to write BLOB to {image_path}: {e}")
 
-            # Cold path: download the external URL. The request() wrapper is
-            # the same one used elsewhere and auto-refreshes JWT on 401, but
-            # external screenshot hosts won't need auth — Accept: image/* is
-            # just to be polite to the server.
+            # Cold path: download the external URL. Deliberately not the
+            # request() wrapper: on a 401 it retries with our JWT, which
+            # must never be sent to a third-party host.
             logging.debug(f"get_screenshots: fetching {gid}#{i} from {url}")
             try:
-                response = request('GET', url, headers={'accept': 'image/*'}, timeout=20)
+                response = requests.get(url, headers={'accept': 'image/*'}, timeout=20)
             except requests.exceptions.RequestException as e:
                 logging.warning(f"Request error fetching screenshot {gid}#{i}: {e}")
                 continue
@@ -2300,26 +2461,20 @@ def get_download_info_for_gid(gid):
         logging.error(f"Failed to fetch game info for {gid}")
         return None, None, None
 
-    # GameVault API returns download URL in different possible field names
-    download_url = game_info.get('downloadUrl') or game_info.get('download_url') or game_info.get('file_url')
+    base_url = ensure_url_protocol(config['SETTINGS'].get('url'))
+    if not base_url:
+        return None, None, None
+    base_url = base_url.rstrip('/')
 
-    # If no downloadUrl in game info, use the proper API download endpoint
-    if not download_url:
-        base_url = config['SETTINGS'].get('url')
-        if base_url and not base_url.startswith('http://') and not base_url.startswith('https://'):
-            base_url = f"https://{base_url}"
-        base_url = base_url.rstrip('/')
+    version = get_selected_version(gid, game_info)
+    if version["id"] is not None:
+        # Note the singular `/api/game/`, unlike every other route.
+        download_url = f"{base_url}/api/game/{gid}/versions/{version['id']}"
+    else:
+        # Server older than API 17: one file per game.
         download_url = f"{base_url}/api/games/{gid}/download"
 
-    # Get the filename from the file_path in game_info
-    filename = game_info.get('file_path', '')
-    if filename:
-        import urllib.parse
-        decoded_filename = urllib.parse.unquote(filename)
-        filename = decoded_filename.split('/')[-1]
-    else:
-        logging.warning(f"No filename in game_info for {gid}")
-        filename = f"game_{gid}.zip"
+    filename = version_filename(gid, version, get_game_versions(game_info))
 
     install_location = config['SETTINGS'].get('install_location')
     download_dir = os.path.join(install_location, "Downloads")
